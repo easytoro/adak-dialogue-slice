@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>ADAK — Conversation System Vertical Slice</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-title">ADAK // DIALOGUE SLICE</div>
+      <div class="brand-sub">Fallout Back-and-Forth × Morrowind Keywords</div>
+    </div>
+    <div class="topbar-actions">
+      <button id="btnToggleSim" class="btn-chip" title="Inspect live disposition, faction rep, flags & rule traces">SIM</button>
+      <button id="btnReset" class="btn-chip" title="Reset playthrough to test another route">RESET</button>
+    </div>
+  </header>
+
+  <nav id="navStrip" class="nav-strip" aria-label="NPCs and Locations"></nav>
+
+  <main class="app-shell">
+    <aside id="npcSidebar" class="panel"></aside>
+    <section id="centerPanel" class="panel dialogue-panel"></section>
+    <aside id="drawerPanel" class="panel drawer-panel"></aside>
+  </main>
+
+  <section id="simDrawer" class="sim-drawer hidden">
+    <div id="simDrawerInner" class="sim-drawer-inner"></div>
+  </section>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
