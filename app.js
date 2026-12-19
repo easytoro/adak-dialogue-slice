@@ -1,17 +1,44 @@
 import { DialogueEngine } from "./engine.js";
-import { ADAK_SCENARIO } from "./data.js";
+import { createDefaultScenario } from "./data.js";
+import { auditScenario } from "./workbench_audit.js";
+import { MatrixView } from "./workbench_matrix.js";
+import { GraphView } from "./workbench_graph.js";
 
-const engine = new DialogueEngine(ADAK_SCENARIO);
+const STORAGE_KEY = "adak_dialogue_studio_v2";
+
+function loadScenario() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.npcs && parsed.topics) return parsed;
+    }
+  } catch (err) {
+    console.warn("Could not load saved scenario, using default:", err);
+  }
+  return createDefaultScenario();
+}
+
+let scenario = loadScenario();
+let engine = new DialogueEngine(scenario);
+let lastAudit = auditScenario(scenario);
 
 const uiState = {
-  viewMode: "NPC", // "NPC" | "SCOUT"
+  studioTab: "GRAPH", // "GRAPH" | "MATRIX" | "PLAYTEST" | "AUDIT"
+  viewMode: "NPC",    // "NPC" | "SCOUT"
   activeLocationId: null,
-  drawerTab: "TOPICS", // "TOPICS" | "ITEMS"
+  drawerTab: "TOPICS",
   showSim: false,
-  scoutLog: {}, // locationId -> array of result strings
+  scoutLog: {},
 };
 
 const els = {
+  viewGraph: document.getElementById("viewGraph"),
+  viewMatrix: document.getElementById("viewMatrix"),
+  viewPlaytest: document.getElementById("viewPlaytest"),
+  viewAudit: document.getElementById("viewAudit"),
+  auditBadge: document.getElementById("auditBadge"),
+  saveStatus: document.getElementById("saveStatus"),
   navStrip: document.getElementById("navStrip"),
   npcSidebar: document.getElementById("npcSidebar"),
   centerPanel: document.getElementById("centerPanel"),
@@ -19,28 +46,125 @@ const els = {
   simDrawer: document.getElementById("simDrawer"),
   simDrawerInner: document.getElementById("simDrawerInner"),
   btnToggleSim: document.getElementById("btnToggleSim"),
-  btnReset: document.getElementById("btnReset"),
+  btnResetPlay: document.getElementById("btnResetPlay"),
+  fileImport: document.getElementById("fileImportJson"),
 };
 
-// Preload all mood portraits so expression swaps feel instantaneous on mobile
-for (const npc of Object.values(ADAK_SCENARIO.npcs)) {
-  for (const url of Object.values(npc.portraits)) {
-    const img = new Image();
-    img.src = url;
+// Preload all mood portraits
+function preloadPortraits() {
+  for (const npc of Object.values(scenario.npcs || {})) {
+    for (const url of Object.values(npc.portraits || {})) {
+      const img = new Image();
+      img.src = url;
+    }
+  }
+}
+preloadPortraits();
+
+let saveTimer = null;
+function persistScenario() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(scenario));
+    els.saveStatus.textContent = "Saved";
+    els.saveStatus.style.color = "var(--green)";
+  } catch {
+    els.saveStatus.textContent = "Unsaved";
+    els.saveStatus.style.color = "var(--amber)";
+  }
+}
+
+function mutateScenario(fn, opts = {}) {
+  fn();
+  els.saveStatus.textContent = "Saving...";
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    persistScenario();
+    if (!opts.silentAudit) {
+      refreshAuditBadge();
+    }
+  }, 120);
+  if (!opts.silentAudit) {
+    lastAudit = auditScenario(scenario);
+    refreshAuditBadge();
+  }
+}
+
+function refreshAuditBadge() {
+  lastAudit = auditScenario(scenario);
+  const errs = lastAudit.errors.length;
+  const warns = lastAudit.warnings.length;
+  els.auditBadge.className = "badge-count" + (errs > 0 ? " err" : warns > 0 ? " warn" : "");
+  els.auditBadge.textContent = errs > 0 ? `${errs} err` : `${warns} warn`;
+}
+
+// Workbench Views
+const wbCtx = {
+  getScenario: () => scenario,
+  mutate: mutateScenario,
+  getAudit: () => lastAudit,
+  openGraph: (npcId, exchangeId) => {
+    switchStudioTab("GRAPH");
+    graphView.open(npcId, exchangeId);
+  },
+  playtestNpc: (npcId) => {
+    engine = new DialogueEngine(scenario);
+    uiState.scoutLog = {};
+    switchStudioTab("PLAYTEST");
+    openNpc(npcId);
+  },
+  jumpToTopicMatrix: (topicId) => {
+    switchStudioTab("MATRIX");
+    matrixView.focusTopic(topicId);
+  },
+};
+
+const matrixView = new MatrixView(els.viewMatrix, wbCtx);
+const graphView = new GraphView(els.viewGraph, wbCtx);
+
+function switchStudioTab(tab) {
+  uiState.studioTab = tab;
+  document.querySelectorAll("[data-studio-tab]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.studioTab === tab);
+  });
+
+  els.viewGraph.classList.toggle("hidden", tab !== "GRAPH");
+  els.viewMatrix.classList.toggle("hidden", tab !== "MATRIX");
+  els.viewPlaytest.classList.toggle("hidden", tab !== "PLAYTEST");
+  els.viewAudit.classList.toggle("hidden", tab !== "AUDIT");
+  els.btnToggleSim.classList.toggle("hidden", tab !== "PLAYTEST");
+  els.btnResetPlay.classList.toggle("hidden", tab !== "PLAYTEST");
+
+  refreshAuditBadge();
+
+  if (tab === "GRAPH") {
+    graphView.render();
+  } else if (tab === "MATRIX") {
+    matrixView.render();
+  } else if (tab === "PLAYTEST") {
+    // Sync engine with latest edits while preserving active NPC if still valid
+    const prevNpc = engine.session.activeNpcId && scenario.npcs[engine.session.activeNpcId]
+      ? engine.session.activeNpcId
+      : Object.keys(scenario.npcs)[0];
+    engine.scenario = scenario;
+    if (!engine.session.activeNpcId || !scenario.npcs[engine.session.activeNpcId]) {
+      engine = new DialogueEngine(scenario);
+      openNpc(prevNpc);
+    } else {
+      renderPlaytest();
+    }
+  } else if (tab === "AUDIT") {
+    renderAuditView();
   }
 }
 
 function escapeHtml(str) {
-  return String(str)
+  return String(str ?? "")
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
 }
 
-/**
- * Render NPC speech with inline Morrowind clickable [topic_id|Display Text] spans.
- */
 function renderRichText(rawText) {
   const escaped = escapeHtml(rawText);
   return escaped.replace(/\[([a-z0-9_]+)\|([^\]]+)\]/gi, (_, topicId, label) => {
@@ -48,53 +172,55 @@ function renderRichText(rawText) {
   });
 }
 
+// ===========================================================================
+// PLAYTESTER RENDERING
+// ===========================================================================
 function openNpc(npcId) {
+  if (!scenario.npcs[npcId]) npcId = Object.keys(scenario.npcs)[0];
   uiState.viewMode = "NPC";
   uiState.activeLocationId = null;
   engine.startConversation(npcId);
-  render();
+  renderPlaytest();
 }
 
 function openLocation(locId) {
   uiState.viewMode = "SCOUT";
   uiState.activeLocationId = locId;
-  render();
+  renderPlaytest();
+}
+
+function countAskableLeads() {
+  let n = 0;
+  for (const f of engine.state.facts) {
+    if (scenario.topics[f]?.askable) n++;
+  }
+  return n;
 }
 
 function renderNav() {
-  const npcIds = Object.keys(ADAK_SCENARIO.npcs);
-  const locIds = Object.keys(ADAK_SCENARIO.locations);
-
+  const npcIds = Object.keys(scenario.npcs);
+  const locIds = Object.keys(scenario.locations);
   let html = "";
   for (const id of npcIds) {
-    const def = ADAK_SCENARIO.npcs[id];
+    const def = scenario.npcs[id];
     const ns = engine.getNpcState(id);
+    if (!ns) continue;
     const active = uiState.viewMode === "NPC" && engine.session.activeNpcId === id;
     const cls = ["nav-pill", active ? "active" : "", ns.status === "Severed" ? "severed" : ""].join(" ");
-    html += `<button class="${cls}" data-nav-npc="${id}">
-      <span class="dot"></span>
-      <span>${escapeHtml(def.name)}</span>
-    </button>`;
+    html += `<button class="${cls}" data-nav-npc="${id}"><span class="dot"></span><span>${escapeHtml(def.name)}</span></button>`;
   }
-
   html += `<div class="nav-divider"></div>`;
-
   for (const id of locIds) {
-    const loc = ADAK_SCENARIO.locations[id];
+    const loc = scenario.locations[id];
     const active = uiState.viewMode === "SCOUT" && uiState.activeLocationId === id;
-    const cls = ["nav-pill scout", active ? "active" : ""].join(" ");
-    html += `<button class="${cls}" data-nav-loc="${id}">
-      <span class="dot"></span>
-      <span>Scout: ${escapeHtml(loc.name)}</span>
-    </button>`;
+    html += `<button class="nav-pill scout ${active ? "active" : ""}" data-nav-loc="${id}"><span class="dot"></span><span>Scout: ${escapeHtml(loc.name)}</span></button>`;
   }
-
   els.navStrip.innerHTML = html;
 }
 
 function renderSidebar() {
   if (uiState.viewMode === "SCOUT") {
-    const loc = ADAK_SCENARIO.locations[uiState.activeLocationId];
+    const loc = scenario.locations[uiState.activeLocationId];
     els.npcSidebar.innerHTML = `
       <div class="portrait-card" style="display:flex;flex-direction:column;align-items:stretch;">
         <div class="scout-sub">EXPLORATION SITE</div>
@@ -113,13 +239,11 @@ function renderSidebar() {
   const ns = engine.getNpcState(npcId);
   const standing = engine.getStandingLabel(npcId);
   const mood = engine.session.mood || "neutral";
-  const portraitUrl = def.portraits[mood] || def.portraits.neutral;
+  const portraitUrl = def.portraits?.[mood] || def.portraits?.neutral || "";
 
   let pips = "";
   for (let i = 0; i < def.basePatience; i++) {
-    const filled = i < ns.patience;
-    const low = ns.patience <= 1;
-    pips += `<span class="pip ${filled ? "filled" : ""} ${low ? "low" : ""}"></span>`;
+    pips += `<span class="pip ${i < ns.patience ? "filled" : ""} ${ns.patience <= 1 ? "low" : ""}"></span>`;
   }
 
   els.npcSidebar.innerHTML = `
@@ -139,15 +263,15 @@ function renderSidebar() {
           <span>Patience</span>
           <div class="patience-pips">${pips}</div>
         </div>
+        <button class="btn-chip sm" style="margin-top:6px;" data-edit-current-npc="${escapeHtml(npcId)}">✎ Edit in Graph</button>
       </div>
     </div>`;
 }
 
 function renderCenter() {
   if (uiState.viewMode === "SCOUT") {
-    const loc = ADAK_SCENARIO.locations[uiState.activeLocationId];
+    const loc = scenario.locations[uiState.activeLocationId];
     const logs = uiState.scoutLog[loc.id] || [];
-
     let actionsHtml = "";
     for (const act of loc.actions) {
       const done = engine.state.scoutedActions.has(`${loc.id}:${act.id}`);
@@ -157,12 +281,7 @@ function renderCenter() {
           <span>${escapeHtml(done ? act.doneLabel : act.label)}</span>
         </button>`;
     }
-
-    let logHtml = "";
-    for (const item of logs) {
-      logHtml += `<div class="entry ${item.cls}">${escapeHtml(item.text)}</div>`;
-    }
-
+    const logHtml = logs.map((item) => `<div class="entry ${item.cls}">${escapeHtml(item.text)}</div>`).join("");
     els.centerPanel.innerHTML = `
       <div class="dialogue-header">
         <span>Field Recon — Exploration Feeds Dialogue</span>
@@ -183,16 +302,8 @@ function renderCenter() {
   const npcId = engine.session.activeNpcId;
   const def = engine.getNpcDef(npcId);
   const mode = engine.session.mode;
-
-  let badgeCls = "hub";
-  let badgeTxt = "HUB — ASK OR SHOW";
-  if (mode === "EXCHANGE") {
-    badgeCls = "exchange";
-    badgeTxt = "LIVE EXCHANGE";
-  } else if (mode === "ENDED") {
-    badgeCls = "ended";
-    badgeTxt = "CONVERSATION ENDED";
-  }
+  const badgeCls = mode === "EXCHANGE" ? "exchange" : mode === "ENDED" ? "ended" : "hub";
+  const badgeTxt = mode === "EXCHANGE" ? "LIVE EXCHANGE" : mode === "ENDED" ? "CONVERSATION ENDED" : "HUB — ASK OR SHOW";
 
   let transcriptHtml = "";
   for (const entry of engine.session.transcript) {
@@ -227,7 +338,7 @@ function renderCenter() {
         <span class="choice-num">×</span>
         <span>"I'll see you around." [Step away]</span>
       </button>`;
-  } else if (mode === "ENDED") {
+  } else {
     const ns = engine.getNpcState(npcId);
     choicesHtml = `
       <div class="hub-hint">${
@@ -253,24 +364,12 @@ function renderCenter() {
   if (tb) tb.scrollTop = tb.scrollHeight;
 }
 
-function countAskableLeads() {
-  let n = 0;
-  for (const f of engine.state.facts) {
-    if (ADAK_SCENARIO.topics[f]?.askable) n++;
-  }
-  return n;
-}
-
 function renderDrawer() {
   const isNpc = uiState.viewMode === "NPC";
   const npcId = engine.session.activeNpcId;
   const ns = isNpc ? engine.getNpcState(npcId) : null;
   const locked = !isNpc || engine.session.mode !== "HUB";
-
   els.drawerPanel.classList.toggle("locked", isNpc && engine.session.mode === "EXCHANGE");
-
-  const topicCount = countAskableLeads();
-  const itemCount = engine.state.items.size;
 
   let bodyHtml = "";
   if (isNpc && engine.session.mode === "EXCHANGE") {
@@ -289,24 +388,18 @@ function renderDrawer() {
         const burned = ns?.burnedTopics.has(t.id);
         const asked = ns?.askedTopics.has(t.id);
         const isNew = engine.state.newlyUnlockedTopics.has(t.id);
-        const cls = [
-          "kw-btn",
-          burned ? "burned" : "",
-          asked && !burned ? "asked" : "",
-          isNew && !asked ? "new-lead" : "",
-        ].join(" ");
-        bodyHtml += `<button class="${cls}" data-ask-topic="${t.id}" ${locked ? "disabled" : ""}>
-          <span>${escapeHtml(t.label)}</span>
-        </button>`;
+        const cls = ["kw-btn", burned ? "burned" : "", asked && !burned ? "asked" : "", isNew && !asked ? "new-lead" : ""].join(" ");
+        bodyHtml += `<button class="${cls}" data-ask-topic="${t.id}" ${locked ? "disabled" : ""}><span>${escapeHtml(t.label)}</span></button>`;
       }
       bodyHtml += `</div></div>`;
     }
   } else {
     if (engine.state.items.size === 0) {
-      bodyHtml += `<div class="hub-hint">Your pack is empty. Tap one of the <strong>Scout</strong> locations up top to scavenge physical proof or barter gear.</div>`;
+      bodyHtml += `<div class="hub-hint">Pack is empty. Tap one of the <strong>Scout</strong> locations up top to grab Toilet Paper, Batteries, Joanie Sprinter, or physical proof.</div>`;
     } else {
       for (const itemId of engine.state.items) {
-        const it = ADAK_SCENARIO.items[itemId];
+        const it = scenario.items[itemId];
+        if (!it) continue;
         bodyHtml += `
           <button class="item-btn" data-show-item="${itemId}" ${locked ? "disabled" : ""}>
             <span class="item-name">${escapeHtml(it.name)}</span>
@@ -318,12 +411,8 @@ function renderDrawer() {
 
   els.drawerPanel.innerHTML = `
     <div class="drawer-tabs">
-      <button class="drawer-tab ${uiState.drawerTab === "TOPICS" ? "active" : ""}" data-tab="TOPICS">
-        Ask About (${topicCount})
-      </button>
-      <button class="drawer-tab ${uiState.drawerTab === "ITEMS" ? "active" : ""}" data-tab="ITEMS">
-        Show Item (${itemCount})
-      </button>
+      <button class="drawer-tab ${uiState.drawerTab === "TOPICS" ? "active" : ""}" data-tab="TOPICS">Ask About (${countAskableLeads()})</button>
+      <button class="drawer-tab ${uiState.drawerTab === "ITEMS" ? "active" : ""}" data-tab="ITEMS">Show Item (${engine.state.items.size})</button>
     </div>
     <div class="drawer-body">${bodyHtml}</div>`;
 }
@@ -331,47 +420,28 @@ function renderDrawer() {
 function renderSimInspector() {
   els.simDrawer.classList.toggle("hidden", !uiState.showSim);
   if (!uiState.showSim) return;
-
-  const npcRows = Object.entries(ADAK_SCENARIO.npcs)
-    .map(([id, def]) => {
-      const ns = engine.getNpcState(id);
-      const eff = engine.getEffectiveStanding(id);
-      return `<div class="sim-kv">
-        <span>${escapeHtml(def.name)}</span>
-        <span>disp ${ns.disposition} (eff ${eff}) · ${ns.status}</span>
-      </div>`;
-    })
-    .join("");
-
+  const npcRows = Object.entries(scenario.npcs).map(([id, def]) => {
+    const ns = engine.getNpcState(id);
+    if (!ns) return "";
+    return `<div class="sim-kv"><span>${escapeHtml(def.name)}</span><span>disp ${ns.disposition} (eff ${engine.getEffectiveStanding(id)}) · ${ns.status}</span></div>`;
+  }).join("");
   const repRows = Object.entries(engine.state.factionRep)
-    .map(([fac, val]) => `<div class="sim-kv"><span>${escapeHtml(ADAK_SCENARIO.factions[fac] || fac)}</span><span>${val >= 0 ? "+" : ""}${val}</span></div>`)
+    .map(([fac, val]) => `<div class="sim-kv"><span>${escapeHtml(scenario.factions[fac] || fac)}</span><span>${val >= 0 ? "+" : ""}${val}</span></div>`)
     .join("");
-
   const flagsHtml = engine.state.flags.size
     ? [...engine.state.flags].map((f) => `<span class="sim-tag">${escapeHtml(f)}</span>`).join("")
     : `<span style="color:var(--text-muted)">none yet</span>`;
-
   const trace = engine.session.lastTrace
-    ? `${escapeHtml(engine.session.lastTrace.ruleId)} (${escapeHtml(engine.session.lastTrace.source)}, pri ${engine.session.lastTrace.priority})`
+    ? `${escapeHtml(engine.session.lastTrace.ruleId)} (${escapeHtml(engine.session.lastTrace.source)}, p${engine.session.lastTrace.priority})`
     : "—";
 
   els.simDrawerInner.innerHTML = `
-    <div class="sim-section">
-      <h4>NPC Standing</h4>
-      ${npcRows}
-    </div>
-    <div class="sim-section">
-      <h4>Faction Reputation</h4>
-      ${repRows}
-      <div class="sim-kv" style="margin-top:6px;"><span>Last Rule</span><span>${trace}</span></div>
-    </div>
-    <div class="sim-section">
-      <h4>World & Word-of-Mouth Flags</h4>
-      <div class="sim-tags">${flagsHtml}</div>
-    </div>`;
+    <div class="sim-section"><h4>NPC Standing</h4>${npcRows}</div>
+    <div class="sim-section"><h4>Faction Rep</h4>${repRows}<div class="sim-kv" style="margin-top:6px;"><span>Last Rule</span><span>${trace}</span></div></div>
+    <div class="sim-section"><h4>World Flags</h4><div class="sim-tags">${flagsHtml}</div></div>`;
 }
 
-function render() {
+function renderPlaytest() {
   renderNav();
   renderSidebar();
   renderCenter();
@@ -380,105 +450,191 @@ function render() {
   els.btnToggleSim.classList.toggle("active", uiState.showSim);
 }
 
-// --- EVENT DELEGATION ---
+// ===========================================================================
+// AUDIT & JSON EXPORT VIEW
+// ===========================================================================
+function renderAuditView() {
+  refreshAuditBadge();
+  const { errors, warnings, npcCoverage, topicUnlockSources } = lastAudit;
+
+  const errsHtml = errors.length
+    ? errors.map((e) => `<div class="audit-item err">✖ ${escapeHtml(e)}</div>`).join("")
+    : `<div class="audit-item ok">✓ Zero broken links, missing exchanges, or unknown inline keywords!</div>`;
+
+  const warnsHtml = warnings.length
+    ? warnings.map((w) => `<div class="audit-item warn">⚠ ${escapeHtml(w)}</div>`).join("")
+    : `<div class="audit-item ok">✓ Zero orphan nodes, dead flags, or unreachable topics!</div>`;
+
+  const unlockRows = Object.entries(scenario.topics)
+    .filter(([, m]) => m.askable)
+    .map(([tid, m]) => {
+      const srcs = topicUnlockSources[tid] || [];
+      return `<div class="audit-item ${srcs.length ? "" : "warn"}">
+        <strong>${escapeHtml(m.label)}</strong> <span style="color:var(--text-muted)">[${escapeHtml(tid)}]</span><br/>
+        <span style="color:var(--text-dim)">${srcs.length ? srcs.map(escapeHtml).join(" · ") : "Not unlocked anywhere yet"}</span>
+      </div>`;
+    })
+    .join("");
+
+  const covRows = Object.entries(scenario.npcs)
+    .map(([id, npc]) => {
+      const c = npcCoverage[id] || { written: 0, total: 1 };
+      return `<div class="sim-kv"><span>${escapeHtml(npc.name)}</span><span>${c.written} / ${c.total} custom topic rules</span></div>`;
+    })
+    .join("");
+
+  els.viewAudit.innerHTML = `
+    <div class="audit-shell">
+      <div class="panel">
+        <div class="dialogue-header"><span>Graph & Reference Errors (${errors.length})</span></div>
+        <div class="audit-list">${errsHtml}</div>
+        <div class="dialogue-header"><span>Warnings & Orphan Checks (${warnings.length})</span></div>
+        <div class="audit-list">${warnsHtml}</div>
+      </div>
+
+      <div class="panel">
+        <div class="dialogue-header"><span>Engine JSON I/O & Coverage</span></div>
+        <div class="audit-list">
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+            <button class="btn-chip primary" data-export-json="1">⬇ Export adak_dialogue.json</button>
+            <button class="btn-chip teal" data-import-json="1">⬆ Import JSON</button>
+            <button class="btn-chip danger" data-factory-reset="1">↺ Reset to Default Scenario</button>
+          </div>
+          <div class="hub-hint">Edits auto-save in your browser's local storage. Exported JSON matches the exact C++ <code>dialogue_db</code> schema.</div>
+          <div class="insp-card" style="margin-top:4px;">${covRows}</div>
+        </div>
+        <div class="dialogue-header"><span>Keyword Unlock Provenance</span></div>
+        <div class="audit-list" style="max-height:360px;overflow-y:auto;">${unlockRows}</div>
+      </div>
+    </div>`;
+}
+
+// ===========================================================================
+// GLOBAL EVENT DELEGATION
+// ===========================================================================
 document.addEventListener("click", (e) => {
-  const navNpc = e.target.closest("[data-nav-npc]");
-  if (navNpc) {
-    openNpc(navNpc.dataset.navNpc);
+  const stab = e.target.closest("[data-studio-tab]");
+  if (stab) {
+    switchStudioTab(stab.dataset.studioTab);
     return;
   }
+
+  // Export / Import / Factory Reset
+  if (e.target.closest("[data-export-json]")) {
+    const blob = new Blob([JSON.stringify(scenario, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "adak_dialogue.json";
+    a.click();
+    URL.revokeObjectURL(url);
+    return;
+  }
+  if (e.target.closest("[data-import-json]")) {
+    els.fileImport.click();
+    return;
+  }
+  if (e.target.closest("[data-factory-reset]")) {
+    if (!confirm("Reset all edits back to the default Adak scenario (John + Voss + Doyle + Maren)?")) return;
+    localStorage.removeItem(STORAGE_KEY);
+    scenario = createDefaultScenario();
+    engine = new DialogueEngine(scenario);
+    uiState.scoutLog = {};
+    persistScenario();
+    refreshAuditBadge();
+    graphView.open("john_shack", "first_meeting");
+    renderAuditView();
+    return;
+  }
+
+  // Playtest interactions
+  if (uiState.studioTab !== "PLAYTEST") return;
+
+  const editCur = e.target.closest("[data-edit-current-npc]");
+  if (editCur) {
+    const nid = editCur.dataset.editCurrentNpc;
+    switchStudioTab("GRAPH");
+    graphView.open(nid, engine.session.exchangeId || null);
+    return;
+  }
+
+  const navNpc = e.target.closest("[data-nav-npc]");
+  if (navNpc) { openNpc(navNpc.dataset.navNpc); return; }
 
   const navLoc = e.target.closest("[data-nav-loc]");
-  if (navLoc) {
-    openLocation(navLoc.dataset.navLoc);
-    return;
-  }
+  if (navLoc) { openLocation(navLoc.dataset.navLoc); return; }
 
   const choiceBtn = e.target.closest("[data-choice-idx]");
-  if (choiceBtn) {
-    engine.pickChoice(Number(choiceBtn.dataset.choiceIdx));
-    render();
-    return;
-  }
+  if (choiceBtn) { engine.pickChoice(Number(choiceBtn.dataset.choiceIdx)); renderPlaytest(); return; }
 
   const askBtn = e.target.closest("[data-ask-topic]");
   if (askBtn && !askBtn.disabled) {
     engine.askTopic(askBtn.dataset.askTopic);
-    render();
-    if (window.innerWidth < 900) {
-      els.npcSidebar.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+    renderPlaytest();
+    if (window.innerWidth < 900) els.npcSidebar.scrollIntoView({ behavior: "smooth", block: "start" });
     return;
   }
 
   const inlineKw = e.target.closest("[data-inline-topic]");
-  if (inlineKw && uiState.viewMode === "NPC") {
-    const tid = inlineKw.dataset.inlineTopic;
-    if (engine.session.mode === "HUB") {
-      engine.askTopic(tid);
-      render();
-    }
+  if (inlineKw && uiState.viewMode === "NPC" && engine.session.mode === "HUB") {
+    engine.askTopic(inlineKw.dataset.inlineTopic);
+    renderPlaytest();
     return;
   }
 
   const itemBtn = e.target.closest("[data-show-item]");
   if (itemBtn && !itemBtn.disabled) {
     engine.showItem(itemBtn.dataset.showItem);
-    render();
-    if (window.innerWidth < 900) {
-      els.npcSidebar.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+    renderPlaytest();
+    if (window.innerWidth < 900) els.npcSidebar.scrollIntoView({ behavior: "smooth", block: "start" });
     return;
   }
 
   const tabBtn = e.target.closest("[data-tab]");
-  if (tabBtn) {
-    uiState.drawerTab = tabBtn.dataset.tab;
-    renderDrawer();
-    return;
-  }
+  if (tabBtn) { uiState.drawerTab = tabBtn.dataset.tab; renderDrawer(); return; }
 
   const endBtn = e.target.closest("[data-end-conv]");
   if (endBtn) {
     engine.session.transcript.push({ kind: "player", text: "I'll see you around." });
     engine.session.mode = "ENDED";
-    render();
+    renderPlaytest();
     return;
   }
 
   const reopenBtn = e.target.closest("[data-reopen-npc]");
-  if (reopenBtn) {
-    openNpc(reopenBtn.dataset.reopenNpc);
-    return;
-  }
+  if (reopenBtn) { openNpc(reopenBtn.dataset.reopenNpc); return; }
 
   const scoutBtn = e.target.closest("[data-scout-action]");
   if (scoutBtn && !scoutBtn.disabled) {
     const locId = uiState.activeLocationId;
     const actId = scoutBtn.dataset.scoutAction;
-    const act = ADAK_SCENARIO.locations[locId].actions.find((a) => a.id === actId);
+    const act = scenario.locations[locId].actions.find((a) => a.id === actId);
     const notices = engine.runScoutAction(locId, actId);
     if (!uiState.scoutLog[locId]) uiState.scoutLog[locId] = [];
-    if (act) {
-      uiState.scoutLog[locId].push({ cls: "entry-npc", text: act.result });
-    }
-    for (const n of notices) {
-      uiState.scoutLog[locId].push({ cls: `entry-system ${n.kind}`, text: n.text });
-    }
-    render();
-    return;
+    if (act) uiState.scoutLog[locId].push({ cls: "entry-npc", text: act.result });
+    for (const n of notices) uiState.scoutLog[locId].push({ cls: `entry-system ${n.kind}`, text: n.text });
+    renderPlaytest();
   }
 });
 
-// Keyboard shortcuts 1-4 for desktop playtesting
-document.addEventListener("keydown", (e) => {
-  if (uiState.viewMode !== "NPC" || engine.session.mode !== "EXCHANGE") return;
-  const idx = Number(e.key) - 1;
-  const visible = engine.getVisibleChoices();
-  if (idx >= 0 && idx < visible.length) {
-    engine.pickChoice(visible[idx]._idx);
-    render();
+els.fileImport.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    if (!parsed.npcs || !parsed.topics) throw new Error("Missing npcs or topics");
+    scenario = parsed;
+    engine = new DialogueEngine(scenario);
+    uiState.scoutLog = {};
+    persistScenario();
+    preloadPortraits();
+    refreshAuditBadge();
+    graphView.open(Object.keys(scenario.npcs)[0], null);
+    renderAuditView();
+  } catch (err) {
+    alert(`Failed to import JSON: ${err.message}`);
   }
+  els.fileImport.value = "";
 });
 
 els.btnToggleSim.addEventListener("click", () => {
@@ -487,11 +643,23 @@ els.btnToggleSim.addEventListener("click", () => {
   els.btnToggleSim.classList.toggle("active", uiState.showSim);
 });
 
-els.btnReset.addEventListener("click", () => {
-  engine.reset();
+els.btnResetPlay.addEventListener("click", () => {
+  engine = new DialogueEngine(scenario);
   uiState.scoutLog = {};
-  openNpc("harlan_voss");
+  openNpc(Object.keys(scenario.npcs)[0]);
 });
 
-// Boot directly into your first tense meeting with Harlan Voss
-openNpc("harlan_voss");
+document.addEventListener("keydown", (e) => {
+  if (uiState.studioTab !== "PLAYTEST" || uiState.viewMode !== "NPC" || engine.session.mode !== "EXCHANGE") return;
+  const idx = Number(e.key) - 1;
+  const visible = engine.getVisibleChoices();
+  if (idx >= 0 && idx < visible.length) {
+    engine.pickChoice(visible[idx]._idx);
+    renderPlaytest();
+  }
+});
+
+// Boot directly into Node Graph on John's verbatim opening exchange!
+refreshAuditBadge();
+graphView.open("john_shack", "first_meeting");
+switchStudioTab("GRAPH");
