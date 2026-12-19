@@ -3,6 +3,7 @@ import { createDefaultScenario } from "./data.js";
 import { auditScenario } from "./workbench_audit.js";
 import { MatrixView } from "./workbench_matrix.js";
 import { GraphView } from "./workbench_graph.js";
+import { GoogleDriveSync } from "./cloud_sync.js";
 
 const STORAGE_KEY = "adak_dialogue_studio_v2";
 
@@ -47,8 +48,100 @@ const els = {
   simDrawerInner: document.getElementById("simDrawerInner"),
   btnToggleSim: document.getElementById("btnToggleSim"),
   btnResetPlay: document.getElementById("btnResetPlay"),
+  btnCloudSync: document.getElementById("btnCloudSync"),
+  cloudModal: document.getElementById("cloudModal"),
   fileImport: document.getElementById("fileImportJson"),
 };
+
+// Google Cloud / Drive Auto-Sync
+let cloudSaveTimer = null;
+const cloud = new GoogleDriveSync((st) => {
+  updateCloudPill(st);
+  if (!els.cloudModal.classList.contains("hidden")) renderCloudModal();
+});
+
+function updateCloudPill(st) {
+  const el = els.btnCloudSync;
+  if (!el) return;
+  el.className = "cloud-pill";
+  if (st.state === "syncing" || st.state === "connecting") {
+    el.classList.add("syncing");
+    el.textContent = st.state === "connecting" ? "☁ Connecting..." : "☁ Syncing...";
+  } else if (st.connected) {
+    el.classList.add("connected");
+    el.textContent = "☁ Synced";
+  } else if (st.state === "error") {
+    el.classList.add("error");
+    el.textContent = "☁ Error";
+  } else {
+    el.textContent = st.configured ? "☁ Connect" : "☁ Drive";
+  }
+}
+
+function scheduleCloudSave() {
+  if (!cloud.isConnected()) return;
+  clearTimeout(cloudSaveTimer);
+  cloudSaveTimer = setTimeout(() => {
+    cloud.saveScenario(scenario);
+  }, 1400);
+}
+
+function renderCloudModal() {
+  const clientId = cloud.getClientId();
+  const origin = window.location.origin;
+  const connected = cloud.isConnected();
+  const syncTime = cloud.lastSyncAt ? cloud.lastSyncAt.toLocaleTimeString() : "—";
+
+  els.cloudModal.innerHTML = `
+    <div class="modal-card">
+      <div class="insp-header">
+        <div class="insp-title">☁ Google Cloud / Drive Auto-Save</div>
+        <button class="btn-chip sm" data-close-cloud="1">✕</button>
+      </div>
+
+      <div class="audit-item ${connected ? "ok" : cloud.lastError ? "err" : ""}">
+        Status: <strong>${connected ? "Connected — auto-saving every edit to Google Drive" : escapeHtml(cloud.lastError || "Not connected (saving locally in this browser)")}</strong>
+        ${connected ? `<br/>File: <code>adak_dialogue_studio.json</code> · Last sync: ${escapeHtml(syncTime)}` : ""}
+      </div>
+
+      <div class="insp-field">
+        <label>Google Cloud OAuth 2.0 Web Client ID</label>
+        <input id="cloudClientIdInput" class="wb-input" placeholder="1234567890-xxxx.apps.googleusercontent.com" value="${escapeHtml(clientId)}" />
+      </div>
+
+      <div style="display:flex;flex-wrap:wrap;gap:7px;">
+        ${!connected
+          ? `<button class="btn-chip primary" data-cloud-connect="1">Connect Google Drive</button>`
+          : `
+            <button class="btn-chip primary" data-cloud-push="1">⬆ Save to Drive Now</button>
+            <button class="btn-chip teal" data-cloud-pull="1">⬇ Pull Latest from Drive</button>
+            <button class="btn-chip danger" data-cloud-disconnect="1">Disconnect</button>
+          `}
+      </div>
+
+      <div class="insp-card">
+        <div style="font-family:var(--font-mono);font-size:10.5px;color:var(--amber);font-weight:700;">ONE-TIME GOOGLE CLOUD SETUP (~2 MIN)</div>
+        <ol class="setup-steps">
+          <li>Open <strong>console.cloud.google.com</strong> (any project) → enable <strong>Google Drive API</strong>.</li>
+          <li>Go to <strong>APIs &amp; Services → Credentials → Create OAuth Client ID</strong> (type: <em>Web application</em>).</li>
+          <li>Under <strong>Authorized JavaScript origins</strong>, add:
+            <code>${escapeHtml(origin)}</code>
+            <button class="btn-chip sm" style="margin-left:4px;" data-copy-origin="${escapeHtml(origin)}">Copy</button>
+          </li>
+          <li>Paste the Client ID above and tap <strong>Connect Google Drive</strong>. Uses narrow <code>drive.file</code> scope (only touches <code>adak_dialogue_studio.json</code>).</li>
+        </ol>
+      </div>
+    </div>`;
+}
+
+function openCloudModal() {
+  els.cloudModal.classList.remove("hidden");
+  renderCloudModal();
+}
+
+function closeCloudModal() {
+  els.cloudModal.classList.add("hidden");
+}
 
 // Preload all mood portraits
 function preloadPortraits() {
@@ -79,6 +172,7 @@ function mutateScenario(fn, opts = {}) {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     persistScenario();
+    scheduleCloudSave();
     if (!opts.silentAudit) {
       refreshAuditBadge();
     }
@@ -493,12 +587,13 @@ function renderAuditView() {
       </div>
 
       <div class="panel">
-        <div class="dialogue-header"><span>Engine JSON I/O & Coverage</span></div>
+        <div class="dialogue-header"><span>Cloud Auto-Save, JSON I/O & Coverage</span></div>
         <div class="audit-list">
           <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
-            <button class="btn-chip primary" data-export-json="1">⬇ Export adak_dialogue.json</button>
+            <button class="btn-chip primary" data-open-cloud="1">☁ Google Drive Sync Setup</button>
+            <button class="btn-chip" data-export-json="1">⬇ Export JSON</button>
             <button class="btn-chip teal" data-import-json="1">⬆ Import JSON</button>
-            <button class="btn-chip danger" data-factory-reset="1">↺ Reset to Default Scenario</button>
+            <button class="btn-chip danger" data-factory-reset="1">↺ Reset Default</button>
           </div>
           <div class="hub-hint">Edits auto-save in your browser's local storage. Exported JSON matches the exact C++ <code>dialogue_db</code> schema.</div>
           <div class="insp-card" style="margin-top:4px;">${covRows}</div>
@@ -516,6 +611,76 @@ document.addEventListener("click", (e) => {
   const stab = e.target.closest("[data-studio-tab]");
   if (stab) {
     switchStudioTab(stab.dataset.studioTab);
+    return;
+  }
+
+  // Google Drive Cloud Modal actions
+  if (e.target.closest("#btnCloudSync") || e.target.closest("[data-open-cloud]")) {
+    openCloudModal();
+    return;
+  }
+  if (e.target.closest("[data-close-cloud]") || e.target === els.cloudModal) {
+    closeCloudModal();
+    return;
+  }
+  const copyBtn = e.target.closest("[data-copy-origin]");
+  if (copyBtn) {
+    navigator.clipboard?.writeText(copyBtn.dataset.copyOrigin);
+    copyBtn.textContent = "Copied!";
+    setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
+    return;
+  }
+  if (e.target.closest("[data-cloud-connect]")) {
+    const inp = document.getElementById("cloudClientIdInput");
+    if (inp) cloud.setClientId(inp.value);
+    cloud.connect(true).then(async () => {
+      const existing = await cloud.findCloudFile();
+      if (existing) {
+        if (confirm("Found existing adak_dialogue_studio.json in your Google Drive. Load it now? (Cancel keeps your current local version and uploads it)")) {
+          const pulled = await cloud.pullScenario();
+          if (pulled?.data?.npcs) {
+            scenario = pulled.data;
+            engine = new DialogueEngine(scenario);
+            persistScenario();
+            preloadPortraits();
+            refreshAuditBadge();
+            graphView.open(Object.keys(scenario.npcs)[0], null);
+            switchStudioTab(uiState.studioTab);
+          }
+        } else {
+          await cloud.saveScenario(scenario);
+        }
+      } else {
+        await cloud.saveScenario(scenario);
+      }
+      renderCloudModal();
+    }).catch(() => renderCloudModal());
+    return;
+  }
+  if (e.target.closest("[data-cloud-push]")) {
+    cloud.saveScenario(scenario).then(() => renderCloudModal());
+    return;
+  }
+  if (e.target.closest("[data-cloud-pull]")) {
+    cloud.pullScenario().then((pulled) => {
+      if (!pulled?.data?.npcs) {
+        alert("No saved file found in Google Drive yet.");
+        return;
+      }
+      scenario = pulled.data;
+      engine = new DialogueEngine(scenario);
+      persistScenario();
+      preloadPortraits();
+      refreshAuditBadge();
+      graphView.open(Object.keys(scenario.npcs)[0], null);
+      switchStudioTab(uiState.studioTab);
+      renderCloudModal();
+    }).catch(() => renderCloudModal());
+    return;
+  }
+  if (e.target.closest("[data-cloud-disconnect]")) {
+    cloud.disconnect();
+    renderCloudModal();
     return;
   }
 
@@ -659,7 +824,18 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+// Responsive layout refresh on orientation/viewport change
+let resizeTimer = null;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (uiState.studioTab === "MATRIX") matrixView.render();
+    else if (uiState.studioTab === "GRAPH") graphView.render();
+  }, 150);
+});
+
 // Boot directly into Node Graph on John's verbatim opening exchange!
+updateCloudPill({ state: cloud.state, configured: cloud.isConfigured(), connected: cloud.isConnected() });
 refreshAuditBadge();
 graphView.open("john_shack", "first_meeting");
 switchStudioTab("GRAPH");

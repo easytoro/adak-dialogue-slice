@@ -109,6 +109,117 @@ body {
   font-family: var(--font-mono); font-size: 10px; color: var(--green);
   padding: 2px 6px; border-radius: 4px; background: var(--green-bg);
 }
+.cloud-pill {
+  appearance: none; border: 1px solid var(--border-strong); background: var(--bg-panel-2);
+  color: var(--text-dim); font-family: var(--font-mono); font-size: 10.5px;
+  padding: 5px 9px; border-radius: var(--radius); cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+}
+.cloud-pill:hover { border-color: var(--teal); color: var(--teal); }
+.cloud-pill.connected { border-color: var(--green); color: var(--green); background: var(--green-bg); }
+.cloud-pill.syncing { border-color: var(--amber); color: var(--amber); background: var(--amber-bg); }
+.cloud-pill.error { border-color: var(--red); color: var(--red); background: var(--red-bg); }
+
+/* --- CLOUD MODAL --- */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 120;
+  background: rgba(6, 9, 12, 0.78); backdrop-filter: blur(4px);
+  display: flex; align-items: center; justify-content: center; padding: 14px;
+}
+.modal-card {
+  width: min(520px, 100%); max-height: 90dvh; overflow-y: auto;
+  background: var(--bg-panel); border: 1px solid var(--border-strong);
+  border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 12px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7);
+}
+.setup-steps {
+  margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--text-dim);
+  display: flex; flex-direction: column; gap: 5px;
+}
+.setup-steps code {
+  background: var(--bg-deep); color: var(--amber); padding: 1px 5px;
+  border-radius: 3px; font-family: var(--font-mono); font-size: 11.5px;
+}
+
+/* --- MOBILE FLOW CARDS MODE (Node Graph alternative for phones) --- */
+.mobile-flow-list {
+  flex: 1 1 auto; overflow-y: auto; padding: 10px 10px 90px;
+  display: flex; flex-direction: column; gap: 12px;
+  -webkit-overflow-scrolling: touch;
+}
+.m-flow-card {
+  background: var(--bg-panel); border: 1px solid var(--border-strong);
+  border-radius: 8px; overflow: hidden;
+}
+.m-flow-card.is-start { border-top: 3px solid var(--green); }
+.m-flow-card.flash { box-shadow: 0 0 0 2px var(--amber); }
+
+.npc-filter-strip {
+  display: flex; gap: 5px; overflow-x: auto; scrollbar-width: none;
+  padding: 6px 10px; background: var(--bg-panel-2); border-bottom: 1px solid var(--border);
+}
+.npc-filter-strip::-webkit-scrollbar { display: none; }
+
+.mobile-matrix-list {
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 10px 90px;
+  overflow-y: auto; flex: 1 1 auto;
+}
+.m-matrix-row {
+  background: var(--bg-panel); border: 1px solid var(--border);
+  border-radius: 7px; padding: 10px; display: flex; flex-direction: column; gap: 6px;
+  cursor: pointer;
+}
+.m-matrix-row.selected { border-color: var(--amber); background: rgba(226,164,75,0.08); }
+
+/* --- MOBILE RESPONSIVE POLISH (< 768px) --- */
+@media (max-width: 767px) {
+  body { padding-bottom: calc(60px + env(safe-area-inset-bottom, 0px)); }
+  .brand-sub { display: none; }
+  .topbar { padding: 7px 10px; gap: 6px; flex-wrap: nowrap; }
+  .brand-title { font-size: 11px; letter-spacing: 0.08em; }
+  .save-dot { display: none; }
+
+  /* Sticky Bottom App Tab Bar */
+  .studio-tabs {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 80;
+    border-radius: 0; border: none; border-top: 1px solid var(--border-strong);
+    background: rgba(14, 19, 23, 0.98); backdrop-filter: blur(10px);
+    padding: 5px 6px calc(6px + env(safe-area-inset-bottom, 0px));
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+  }
+  .studio-tab {
+    justify-content: center; flex-direction: column; gap: 2px;
+    padding: 7px 4px; font-size: 10px; letter-spacing: 0.03em;
+  }
+
+  .wb-shell {
+    height: calc(100dvh - 46px - 56px - env(safe-area-inset-bottom, 0px));
+  }
+  .wb-toolbar { padding: 7px 8px; gap: 5px; }
+  .wb-toolbar label { font-size: 10px; }
+
+  /* Prevent iOS Safari zoom on input focus */
+  .wb-input, .wb-select, .wb-textarea, .g-node-text, .g-choice-input {
+    font-size: 16px !important;
+  }
+  .g-node { width: 295px; }
+  .g-port-out { width: 22px; height: 22px; right: -11px; }
+  .g-port-in { width: 18px; height: 18px; left: -9px; }
+  .graph-help-pill { display: none; }
+  .choice-btn { padding: 11px 12px; font-size: 15px; }
+  .kw-btn { padding: 8px 11px; font-size: 14px; }
+}
+
+@media (max-width: 999px) {
+  .inspector-pane {
+    position: fixed; left: 0; right: 0; top: auto; bottom: 0;
+    width: 100%; max-height: 76dvh; z-index: 95;
+    border-left: none; border-top: 2px solid var(--amber-dim);
+    border-radius: 14px 14px 0 0;
+    padding: 12px 14px calc(18px + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.78);
+  }
+}
 
 /* ==========================================================================
    PLAYTEST VIEW

@@ -1,8 +1,7 @@
 /**
  * Draggable Visual Node Graph Editor (Articy × Twine style)
- * - Every dialogue beat is a direct-editable textbox node card on a pan/zoom canvas
- * - Drag nodes freely by their header bar
- * - Drag from any choice's right connector dot (●) onto any node to wire connections live!
+ * - Desktop: Pannable / zoomable dot-grid canvas with draggable textbox nodes & Bezier wire dragging
+ * - Mobile: 2-finger pinch-zoom + bottom-sheet inspector (closed by default) + 1-tap Cards / Canvas toggle!
  * - First-class keyword unlocking right on every node & choice (+ Create New Keyword on the spot)
  */
 
@@ -31,10 +30,18 @@ export class GraphView {
     this.npcId = null;
     this.exchangeId = null;
     this.selected = null; // { type: "node", nodeId } | { type: "choice", nodeId, choiceIdx }
-    this.pan = { x: 40, y: 40 };
-    this.zoom = 0.92;
-    this.dragState = null; // { kind: "node"|"pan"|"wire", ... }
+    this.mobileInspectorOpen = false;
+    this.viewStyle = window.innerWidth < 700 ? "CARDS" : "CANVAS"; // "CANVAS" | "CARDS"
+    this.pan = { x: 30, y: 30 };
+    this.zoom = window.innerWidth < 700 ? 0.68 : 0.92;
+    this.dragState = null;
+    this.activePointers = new Map();
+    this.pinchStart = null;
     this._bindEvents();
+  }
+
+  isCompactScreen() {
+    return window.innerWidth < 1000;
   }
 
   open(npcId, exchangeId) {
@@ -43,11 +50,12 @@ export class GraphView {
     const npc = scenario.npcs[this.npcId];
     const exKeys = Object.keys(npc?.exchanges || {});
     this.exchangeId = exchangeId && npc.exchanges[exchangeId] ? exchangeId : (exKeys[0] || null);
-    this.selected = this.exchangeId && npc.exchanges[this.exchangeId]?.start
+    this.mobileInspectorOpen = false;
+    this.selected = !this.isCompactScreen() && this.exchangeId && npc.exchanges[this.exchangeId]?.start
       ? { type: "node", nodeId: "start" }
       : null;
-    this.pan = { x: 40, y: 40 };
-    this.zoom = 0.92;
+    this.pan = { x: 24, y: 24 };
+    this.zoom = window.innerWidth < 700 ? 0.68 : 0.92;
     this.ensurePositions();
     this.render();
   }
@@ -65,7 +73,6 @@ export class GraphView {
   autoLayout(shouldRender = true) {
     const ex = this.getCurrentExchange();
     if (!ex) return;
-    // BFS depth columns starting from 'start'
     const depth = {};
     const order = [];
     const queue = ex.start ? ["start"] : [];
@@ -82,7 +89,6 @@ export class GraphView {
         }
       }
     }
-    // Any orphan nodes go in an extra column
     const maxDepth = Object.values(depth).reduce((a, b) => Math.max(a, b), 0);
     for (const nid of Object.keys(ex)) {
       if (depth[nid] === undefined) {
@@ -102,12 +108,12 @@ export class GraphView {
       for (const [dStr, list] of Object.entries(cols)) {
         const col = Number(dStr);
         list.forEach((nid, row) => {
-          ex[nid]._pos = { x: 50 + col * 395, y: 40 + row * 295 };
+          ex[nid]._pos = { x: 40 + col * 385, y: 36 + row * 295 };
         });
       }
     }, { silentAudit: true });
 
-    this.pan = { x: 30, y: 30 };
+    this.pan = { x: 24, y: 24 };
     if (shouldRender) this.render();
   }
 
@@ -131,10 +137,22 @@ export class GraphView {
   }
 
   _bindEvents() {
-    // Pointer Down: node drag, wire drag, or canvas pan
+    // Pointer Down: node drag, wire drag, 2-finger pinch-zoom, or canvas pan
     this.container.addEventListener("pointerdown", (e) => {
       const vp = this.container.querySelector("#graphViewport");
       if (!vp || !vp.contains(e.target)) return;
+
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      // 2-finger pinch zoom start (mobile / trackpad touch)
+      if (this.activePointers.size === 2) {
+        const pts = [...this.activePointers.values()];
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+        this.dragState = null;
+        this.pinchStart = { dist: Math.max(10, dist), mid, origZoom: this.zoom, origPan: { ...this.pan } };
+        return;
+      }
 
       // 1. Start dragging a wire from a choice output port
       const portOut = e.target.closest("[data-port-out]");
@@ -158,7 +176,9 @@ export class GraphView {
         const ex = this.getCurrentExchange();
         const node = ex?.[nodeId];
         if (!node) return;
-        this.selected = { type: "node", nodeId };
+        if (!this.isCompactScreen()) {
+          this.selected = { type: "node", nodeId };
+        }
         const wPt = this.screenToWorld(e.clientX, e.clientY);
         this.dragState = {
           kind: "node",
@@ -186,6 +206,31 @@ export class GraphView {
     });
 
     this.container.addEventListener("pointermove", (e) => {
+      if (this.activePointers.has(e.pointerId)) {
+        this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+
+      // Active 2-finger pinch zoom
+      if (this.pinchStart && this.activePointers.size === 2) {
+        const vp = this.container.querySelector("#graphViewport");
+        if (!vp) return;
+        const rect = vp.getBoundingClientRect();
+        const pts = [...this.activePointers.values()];
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const mid = { x: (pts[0].x + pts[1].x) / 2 - rect.left, y: (pts[0].y + pts[1].y) / 2 - rect.top };
+        const scaleRatio = dist / this.pinchStart.dist;
+        const nextZoom = Math.max(0.35, Math.min(1.6, this.pinchStart.origZoom * scaleRatio));
+        const startMidX = this.pinchStart.mid.x - rect.left;
+        const startMidY = this.pinchStart.mid.y - rect.top;
+        const worldX = (startMidX - this.pinchStart.origPan.x) / this.pinchStart.origZoom;
+        const worldY = (startMidY - this.pinchStart.origPan.y) / this.pinchStart.origZoom;
+        this.zoom = nextZoom;
+        this.pan.x = mid.x - worldX * nextZoom;
+        this.pan.y = mid.y - worldY * nextZoom;
+        this._applyTransform();
+        return;
+      }
+
       if (!this.dragState) return;
       if (this.dragState.kind === "pan") {
         this.pan.x = this.dragState.origPanX + (e.clientX - this.dragState.startX);
@@ -208,7 +253,6 @@ export class GraphView {
         this._drawWires();
       } else if (this.dragState.kind === "wire") {
         this.dragState.curPt = this.screenToWorld(e.clientX, e.clientY);
-        // Hit-test target node card under pointer
         const elsUnder = document.elementsFromPoint(e.clientX, e.clientY);
         const targetNodeEl = elsUnder.find((el) => el.dataset?.gnode);
         const targetId = targetNodeEl ? targetNodeEl.dataset.gnode : null;
@@ -221,13 +265,15 @@ export class GraphView {
       }
     });
 
-    this.container.addEventListener("pointerup", (e) => {
+    const endPointer = (e) => {
+      this.activePointers.delete(e.pointerId);
+      if (this.activePointers.size < 2) this.pinchStart = null;
       if (!this.dragState) return;
       const vp = this.container.querySelector("#graphViewport");
       if (vp) vp.classList.remove("panning");
 
       if (this.dragState.kind === "node") {
-        this.ctx.mutate(() => {}, { silentAudit: true }); // persist _pos
+        this.ctx.mutate(() => {}, { silentAudit: true });
       } else if (this.dragState.kind === "wire") {
         const { nodeId, choiceIdx, hoverNodeId } = this.dragState;
         this.container.querySelectorAll(".g-node.drop-target").forEach((n) => n.classList.remove("drop-target"));
@@ -246,7 +292,10 @@ export class GraphView {
         return;
       }
       this.dragState = null;
-    });
+    };
+
+    this.container.addEventListener("pointerup", endPointer);
+    this.container.addEventListener("pointercancel", endPointer);
 
     // Wheel zoom on desktop canvas
     this.container.addEventListener("wheel", (e) => {
@@ -258,7 +307,7 @@ export class GraphView {
       const rect = vp.getBoundingClientRect();
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
-      const nextZoom = Math.max(0.4, Math.min(1.6, this.zoom * factor));
+      const nextZoom = Math.max(0.35, Math.min(1.6, this.zoom * factor));
       const ratio = nextZoom / this.zoom;
       this.pan.x = mx - (mx - this.pan.x) * ratio;
       this.pan.y = my - (my - this.pan.y) * ratio;
@@ -271,6 +320,17 @@ export class GraphView {
       const scenario = this.ctx.getScenario();
       const ex = this.getCurrentExchange();
 
+      const styleToggle = e.target.closest("[data-g-style]");
+      if (styleToggle) {
+        this.viewStyle = styleToggle.dataset.gStyle;
+        this.render();
+        return;
+      }
+      if (e.target.closest("[data-close-ginsp]")) {
+        this.mobileInspectorOpen = false;
+        this.render();
+        return;
+      }
       if (e.target.closest("[data-g-autolayout]")) {
         this.autoLayout(true);
         return;
@@ -281,13 +341,13 @@ export class GraphView {
         return;
       }
       if (e.target.closest("[data-g-zoom-out]")) {
-        this.zoom = Math.max(0.4, this.zoom - 0.12);
+        this.zoom = Math.max(0.35, this.zoom - 0.12);
         this._applyTransform();
         return;
       }
       if (e.target.closest("[data-g-fit]")) {
-        this.pan = { x: 35, y: 35 };
-        this.zoom = 0.88;
+        this.pan = { x: 24, y: 24 };
+        this.zoom = window.innerWidth < 700 ? 0.65 : 0.88;
         this._applyTransform();
         return;
       }
@@ -304,12 +364,14 @@ export class GraphView {
           ex[nid] = {
             mood: "neutral",
             text: "New NPC line...",
-            _pos: { x: 80 + (count % 4) * 380, y: 80 + Math.floor(count / 4) * 280 },
+            _pos: { x: 60 + (count % 4) * 370, y: 60 + Math.floor(count / 4) * 280 },
             choices: [{ text: "Continue...", next: "HUB" }],
           };
         });
         this.selected = { type: "node", nodeId: nid };
         this.render();
+        const card = this.container.querySelector(`[data-flow-card="${nid}"]`);
+        if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
         return;
       }
       if (e.target.closest("[data-g-new-ex]")) {
@@ -323,7 +385,7 @@ export class GraphView {
             start: {
               mood: "neutral",
               text: "Opening beat...",
-              _pos: { x: 60, y: 120 },
+              _pos: { x: 50, y: 100 },
               choices: [{ text: "Reply...", next: "HUB" }],
             },
           };
@@ -332,7 +394,28 @@ export class GraphView {
         return;
       }
 
-      // Add a choice to a node
+      // Jump to node in Cards mode
+      const jumpCard = e.target.closest("[data-scroll-node]");
+      if (jumpCard) {
+        const card = this.container.querySelector(`[data-flow-card="${jumpCard.dataset.scrollNode}"]`);
+        if (card) {
+          card.scrollIntoView({ behavior: "smooth", block: "center" });
+          card.classList.add("flash");
+          setTimeout(() => card.classList.remove("flash"), 800);
+        }
+        return;
+      }
+
+      // Open Node Inspector explicitly (mobile bottom sheet / desktop sidebar)
+      const inspNode = e.target.closest("[data-insp-node]");
+      if (inspNode) {
+        this.selected = { type: "node", nodeId: inspNode.dataset.inspNode };
+        this.mobileInspectorOpen = true;
+        this.render();
+        return;
+      }
+
+      // Add choice
       const addCh = e.target.closest("[data-add-choice]");
       if (addCh && ex) {
         const nodeId = addCh.dataset.addChoice;
@@ -345,26 +428,28 @@ export class GraphView {
         return;
       }
 
-      // Spawn new node and immediately connect a choice to it!
+      // Spawn new node and immediately wire choice
       const spawnNext = e.target.closest("[data-spawn-next]");
       if (spawnNext && ex) {
         const nodeId = spawnNext.dataset.node;
         const cIdx = Number(spawnNext.dataset.cidx);
         const src = ex[nodeId];
-        let nid = `beat_${Object.keys(ex).length + 1}`;
         let k = Object.keys(ex).length + 1;
+        let nid = `beat_${k}`;
         while (ex[nid]) nid = `beat_${++k}`;
         this.ctx.mutate(() => {
           ex[nid] = {
             mood: "neutral",
             text: "NPC response...",
-            _pos: { x: (src._pos?.x || 60) + 390, y: (src._pos?.y || 80) + cIdx * 110 },
+            _pos: { x: (src._pos?.x || 50) + 380, y: (src._pos?.y || 70) + cIdx * 110 },
             choices: [{ text: "Got it.", next: "HUB" }],
           };
           src.choices[cIdx].next = nid;
         });
         this.selected = { type: "node", nodeId: nid };
         this.render();
+        const card = this.container.querySelector(`[data-flow-card="${nid}"]`);
+        if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
         return;
       }
 
@@ -384,7 +469,8 @@ export class GraphView {
             }
           }
         });
-        this.selected = { type: "node", nodeId: "start" };
+        this.selected = this.isCompactScreen() ? null : { type: "node", nodeId: "start" };
+        this.mobileInspectorOpen = false;
         this.render();
         return;
       }
@@ -394,23 +480,23 @@ export class GraphView {
       if (delCh && ex) {
         const nid = delCh.dataset.node;
         const cIdx = Number(delCh.dataset.delChoice);
-        this.ctx.mutate(() => {
-          ex[nid].choices.splice(cIdx, 1);
-        });
-        this.selected = { type: "node", nodeId: nid };
+        this.ctx.mutate(() => { ex[nid].choices.splice(cIdx, 1); });
+        this.selected = this.isCompactScreen() ? null : { type: "node", nodeId: nid };
+        this.mobileInspectorOpen = false;
         this.render();
         return;
       }
 
-      // Select choice for Inspector
+      // Open Choice Inspector
       const inspCh = e.target.closest("[data-insp-choice]");
       if (inspCh) {
         this.selected = { type: "choice", nodeId: inspCh.dataset.node, choiceIdx: Number(inspCh.dataset.inspChoice) };
+        this.mobileInspectorOpen = true;
         this.render();
         return;
       }
 
-      // Remove unlocked keyword chip from node or choice
+      // Remove unlocked keyword chips
       const rmNodeUnlock = e.target.closest("[data-rm-node-unlock]");
       if (rmNodeUnlock && ex) {
         e.stopPropagation();
@@ -442,14 +528,14 @@ export class GraphView {
         return;
       }
 
-      // Jump to unlocked topic in Matrix!
+      // Jump to Matrix row
       const jumpTopic = e.target.closest("[data-jump-topic]");
       if (jumpTopic) {
         this.ctx.jumpToTopicMatrix(jumpTopic.dataset.jumpTopic);
         return;
       }
 
-      // Quick insert inline [topic_id|Label] right into node textarea
+      // Insert inline [keyword|Label]
       const insInline = e.target.closest("[data-insert-inline]");
       if (insInline && ex) {
         const nid = insInline.dataset.insertInline;
@@ -472,9 +558,9 @@ export class GraphView {
         return;
       }
 
-      // Click on node card selects it
+      // Desktop click on node card updates right sidebar inspector
       const nodeCard = e.target.closest("[data-gnode]");
-      if (nodeCard && !e.target.closest("[data-insp-choice]")) {
+      if (nodeCard && !this.isCompactScreen() && !e.target.closest("[data-insp-choice]")) {
         const nid = nodeCard.dataset.gnode;
         if (!this.selected || this.selected.type !== "node" || this.selected.nodeId !== nid) {
           this.selected = { type: "node", nodeId: nid };
@@ -484,7 +570,7 @@ export class GraphView {
       }
     });
 
-    // Live inline typing inside node cards & inspector
+    // Live typing
     this.container.addEventListener("input", (e) => {
       const ex = this.getCurrentExchange();
       if (!ex) return;
@@ -492,7 +578,7 @@ export class GraphView {
       if (e.target.matches("[data-node-text]")) {
         const nid = e.target.dataset.nodeText;
         this.ctx.mutate(() => { ex[nid].text = e.target.value; }, { silentAudit: true });
-        this._drawWires();
+        if (this.viewStyle === "CANVAS") this._drawWires();
         return;
       }
       if (e.target.matches("[data-choice-text]")) {
@@ -502,7 +588,6 @@ export class GraphView {
         return;
       }
 
-      // Inspector inputs
       const f = e.target.dataset.ifield;
       if (!f || !this.selected) return;
       const target = this.selected.type === "node"
@@ -547,14 +632,8 @@ export class GraphView {
       const scenario = this.ctx.getScenario();
       const ex = this.getCurrentExchange();
 
-      if (e.target.matches("[data-g-npc-sel]")) {
-        this.open(e.target.value, null);
-        return;
-      }
-      if (e.target.matches("[data-g-ex-sel]")) {
-        this.open(this.npcId, e.target.value);
-        return;
-      }
+      if (e.target.matches("[data-g-npc-sel]")) { this.open(e.target.value, null); return; }
+      if (e.target.matches("[data-g-ex-sel]")) { this.open(this.npcId, e.target.value); return; }
       if (!ex) return;
 
       if (e.target.matches("[data-node-mood]")) {
@@ -564,7 +643,14 @@ export class GraphView {
         return;
       }
 
-      // Add unlock keyword right on a node card
+      if (e.target.matches("[data-choice-next-inline]")) {
+        const nid = e.target.dataset.node;
+        const cIdx = Number(e.target.dataset.choiceNextInline);
+        this.ctx.mutate(() => { ex[nid].choices[cIdx].next = e.target.value; });
+        this.render();
+        return;
+      }
+
       if (e.target.matches("[data-node-add-unlock]")) {
         const nid = e.target.dataset.nodeAddUnlock;
         const val = e.target.value;
@@ -588,7 +674,6 @@ export class GraphView {
         return;
       }
 
-      // Inspector select/checkbox fields
       const f = e.target.dataset.ifield;
       if (!f || !this.selected) return;
       const target = this.selected.type === "node"
@@ -655,9 +740,7 @@ export class GraphView {
 
   _applyTransform() {
     const world = this.container.querySelector("#graphWorld");
-    if (world) {
-      world.style.transform = `translate(${this.pan.x}px, ${this.pan.y}px) scale(${this.zoom})`;
-    }
+    if (world) world.style.transform = `translate(${this.pan.x}px, ${this.pan.y}px) scale(${this.zoom})`;
     const zEl = this.container.querySelector("#zoomLabel");
     if (zEl) zEl.textContent = `${Math.round(this.zoom * 100)}%`;
   }
@@ -715,23 +798,26 @@ export class GraphView {
     });
   }
 
+  _shouldShowInspector() {
+    if (!this.selected) return false;
+    if (this.isCompactScreen()) return this.mobileInspectorOpen;
+    return true;
+  }
+
   _renderInspectorHtml() {
     const scenario = this.ctx.getScenario();
     const ex = this.getCurrentExchange();
-    if (!ex || !this.selected) {
-      return `<aside class="inspector-pane"><div class="hub-hint">Click any node or choice ⚙ button to edit conditions, keyword unlocks, disposition, burning, or severance.</div></aside>`;
+    if (!ex || !this._shouldShowInspector()) {
+      if (this.isCompactScreen()) return "";
+      return `<aside class="inspector-pane" id="graphInspector"><div class="hub-hint">Click any node or choice ⚙ button to edit conditions, keyword unlocks, disposition, burning, or severance.</div></aside>`;
     }
 
     const topicOpts = Object.entries(scenario.topics)
       .filter(([, m]) => m.askable)
       .map(([id, m]) => `<option value="${esc(id)}">${esc(m.label)} (${esc(id)})</option>`)
       .join("");
-    const allFactOpts = Object.entries(scenario.topics)
-      .map(([id, m]) => `<option value="${esc(id)}">${esc(m.label)} (${esc(id)})</option>`)
-      .join("");
-    const itemOpts = Object.entries(scenario.items)
-      .map(([id, it]) => `<option value="${esc(id)}">${esc(it.name)}</option>`)
-      .join("");
+
+    const closeBtn = this.isCompactScreen() ? `<button class="btn-chip primary sm" data-close-ginsp="1">Done ✕</button>` : "";
 
     if (this.selected.type === "node") {
       const nid = this.selected.nodeId;
@@ -743,7 +829,10 @@ export class GraphView {
         <aside class="inspector-pane" id="graphInspector">
           <div class="insp-header">
             <div class="insp-title">Node: ${esc(nid)}</div>
-            ${nid !== "start" ? `<button class="btn-chip danger sm" data-del-node="${esc(nid)}">Delete Node</button>` : `<span class="g-start-pill">ENTRY</span>`}
+            <div style="display:flex;gap:5px;align-items:center;">
+              ${nid !== "start" ? `<button class="btn-chip danger sm" data-del-node="${esc(nid)}">Delete</button>` : `<span class="g-start-pill">ENTRY</span>`}
+              ${closeBtn}
+            </div>
           </div>
 
           <div class="insp-card">
@@ -761,7 +850,7 @@ export class GraphView {
             <div class="insp-field">
               <label>Keywords Unlocked On Enter</label>
               <div class="g-unlock-bar">
-                ${unlocks.map((u) => `<span class="unlock-chip" data-jump-topic="${esc(u)}" title="Click to jump to Matrix row">🔑 ${esc(scenario.topics[u]?.label || u)} <span class="x-del" data-node="${esc(nid)}" data-rm-node-unlock="${esc(u)}">×</span></span>`).join("")}
+                ${unlocks.map((u) => `<span class="unlock-chip" data-jump-topic="${esc(u)}">🔑 ${esc(scenario.topics[u]?.label || u)} <span class="x-del" data-node="${esc(nid)}" data-rm-node-unlock="${esc(u)}">×</span></span>`).join("")}
               </div>
               <select class="wb-select" style="margin-top:4px;" data-ifield="addUnlock">
                 <option value="">+ Unlock keyword on this beat...</option>
@@ -793,12 +882,11 @@ export class GraphView {
                 ${Object.entries(scenario.topics).filter(([, m]) => m.askable).map(([id, m]) => `<option value="${esc(id)}" ${node.effects?.burnTopic === id ? "selected" : ""}>${esc(m.label)}</option>`).join("")}
               </select>
             </div>
-            <label style="font-size:12px;color:var(--red);"><input type="checkbox" data-ifield="effects.severNpc" ${node.effects?.severNpc ? "checked" : ""}/> Sever NPC permanently on enter</label>
+            <label style="font-size:13px;color:var(--red);"><input type="checkbox" data-ifield="effects.severNpc" ${node.effects?.severNpc ? "checked" : ""}/> Sever NPC permanently on enter</label>
           </div>
         </aside>`;
     }
 
-    // Choice Inspector
     const { nodeId, choiceIdx } = this.selected;
     const ch = ex[nodeId]?.choices?.[choiceIdx];
     if (!ch) return "";
@@ -811,12 +899,15 @@ export class GraphView {
       <aside class="inspector-pane" id="graphInspector">
         <div class="insp-header">
           <div class="insp-title">Choice #${choiceIdx + 1} (${esc(nodeId)})</div>
-          <button class="btn-chip danger sm" data-node="${esc(nodeId)}" data-del-choice="${choiceIdx}">Delete</button>
+          <div style="display:flex;gap:5px;">
+            <button class="btn-chip danger sm" data-node="${esc(nodeId)}" data-del-choice="${choiceIdx}">Delete</button>
+            ${closeBtn}
+          </div>
         </div>
 
         <div class="insp-card">
           <div class="insp-field">
-            <label>Target Destination (or drag orange ● dot)</label>
+            <label>Target Destination</label>
             <select class="wb-select" data-ifield="next">
               <option value="HUB" ${ch.next === "HUB" ? "selected" : ""}>→ Return to HUB (Keywords)</option>
               <option value="END" ${ch.next === "END" ? "selected" : ""}>→ END Conversation</option>
@@ -824,7 +915,7 @@ export class GraphView {
             </select>
           </div>
           <div class="insp-field">
-            <label>Optional UI Tag (e.g. Proof, Barter, Rat Out)</label>
+            <label>Optional UI Tag (e.g. Proof, Barter)</label>
             <input class="wb-input" placeholder="leave blank for normal line" value="${esc(ch.tag || "")}" data-ifield="tag" />
           </div>
         </div>
@@ -882,14 +973,14 @@ export class GraphView {
           </div>
           <div class="insp-row">
             <div class="insp-field">
-              <label>Give Player Item</label>
+              <label>Give Item</label>
               <select class="wb-select" data-ifield="effects.addItem">
                 <option value="">None</option>
                 ${Object.entries(scenario.items).map(([id, it]) => `<option value="${esc(id)}" ${ch.effects?.addItem === id ? "selected" : ""}>${esc(it.name)}</option>`).join("")}
               </select>
             </div>
             <div class="insp-field">
-              <label>Take Player Item</label>
+              <label>Take Item</label>
               <select class="wb-select" data-ifield="effects.removeItem">
                 <option value="">None</option>
                 ${Object.entries(scenario.items).map(([id, it]) => `<option value="${esc(id)}" ${ch.effects?.removeItem === id ? "selected" : ""}>${esc(it.name)}</option>`).join("")}
@@ -907,12 +998,7 @@ export class GraphView {
             <label>Set World Flag</label>
             <input class="wb-input" placeholder="optional" value="${esc(typeof ch.effects?.setFlag === "string" ? ch.effects.setFlag : "")}" data-ifield="effects.setFlag" />
           </div>
-          <div class="insp-field">
-            <label>System Notice (optional)</label>
-            <input class="wb-input" placeholder="e.g. You burned Doyle..." value="${esc(ch.effects?.note || "")}" data-ifield="effects.note" />
-          </div>
-          <label style="font-size:12px;color:var(--red);"><input type="checkbox" data-ifield="effects.severNpc" ${ch.effects?.severNpc ? "checked" : ""}/> Sever NPC permanently</label>
-          <label style="font-size:12px;color:var(--text-dim);"><input type="checkbox" data-ifield="ignorePatience" ${ch.ignorePatience ? "checked" : ""}/> Ignore patience cutoff on this jump</label>
+          <label style="font-size:13px;color:var(--red);"><input type="checkbox" data-ifield="effects.severNpc" ${ch.effects?.severNpc ? "checked" : ""}/> Sever NPC permanently</label>
         </div>
       </aside>`;
   }
@@ -925,16 +1011,75 @@ export class GraphView {
     if (tmp.firstElementChild) old.replaceWith(tmp.firstElementChild);
   }
 
+  _renderCardsMode(scenario, npc, ex, moods, topicOpts) {
+    if (!ex) return `<div class="mobile-flow-list"><div class="hub-hint">No exchanges yet. Tap <strong>+ Ex</strong> above.</div></div>`;
+    const nodeIds = Object.keys(ex);
+    const cards = nodeIds.map((nid) => {
+      const node = ex[nid];
+      const mood = node.mood || "neutral";
+      const thumb = npc.portraits?.[mood] || npc.portraits?.neutral || "";
+      const explicitUnlocks = getUnlockedTopicsFromEffects(node.effects);
+      const inlineUnlocks = collectInlineTopics(node.text || "").filter((u) => !explicitUnlocks.includes(u));
+
+      const choicesHtml = (node.choices || []).map((ch, idx) => {
+        const chUnlocks = getUnlockedTopicsFromEffects(ch.effects);
+        const targetExists = ch.next && ch.next !== "HUB" && ch.next !== "END" && ex[ch.next];
+        return `
+          <div class="g-choice-row" style="padding-right:8px;">
+            <input class="g-choice-input" value="${esc(ch.text)}" data-node="${esc(nid)}" data-choice-text="${idx}" />
+            <div class="g-choice-meta" style="gap:5px;">
+              <select class="wb-select" style="font-size:12px!important;padding:3px 5px;" data-node="${esc(nid)}" data-choice-next-inline="${idx}">
+                <option value="HUB" ${ch.next === "HUB" ? "selected" : ""}>→ HUB</option>
+                <option value="END" ${ch.next === "END" ? "selected" : ""}>→ END</option>
+                ${nodeIds.map((t) => `<option value="${esc(t)}" ${ch.next === t ? "selected" : ""}>→ ${esc(t)}</option>`).join("")}
+              </select>
+              ${targetExists ? `<button class="btn-chip sm teal" data-scroll-node="${esc(ch.next)}">Go ↘</button>` : ""}
+              <button class="btn-chip sm" data-node="${esc(nid)}" data-cidx="${idx}" data-spawn-next="1">+Beat</button>
+              <button class="btn-chip sm" style="margin-left:auto;" data-node="${esc(nid)}" data-insp-choice="${idx}">⚙</button>
+            </div>
+            ${chUnlocks.length ? `<div class="g-unlock-bar">${chUnlocks.map((u) => `<span class="mini-tag unlock">🔑+${esc(scenario.topics[u]?.label || u)}</span>`).join("")}</div>` : ""}
+          </div>`;
+      }).join("");
+
+      return `
+        <div class="m-flow-card ${nid === "start" ? "is-start" : ""}" data-flow-card="${esc(nid)}">
+          <div class="g-node-head" style="cursor:default;">
+            <img class="g-node-thumb" src="${esc(thumb)}" alt="" />
+            <span class="g-node-id">${esc(nid)}</span>
+            ${nid === "start" ? `<span class="g-start-pill">START</span>` : ""}
+            <select class="wb-select" style="font-size:13px!important;padding:3px 6px;" data-node-mood="${esc(nid)}">
+              ${moods.map((m) => `<option value="${m}" ${mood === m ? "selected" : ""}>${m}</option>`).join("")}
+            </select>
+            <button class="btn-chip sm" data-insp-node="${esc(nid)}">⚙</button>
+          </div>
+          <div class="g-node-body">
+            <textarea class="g-node-text" data-node-text="${esc(nid)}">${esc(node.text || "")}</textarea>
+            <div class="g-unlock-bar">
+              ${explicitUnlocks.map((u) => `<span class="unlock-chip" data-jump-topic="${esc(u)}">🔑 +${esc(scenario.topics[u]?.label || u)} <span class="x-del" data-node="${esc(nid)}" data-rm-node-unlock="${esc(u)}">×</span></span>`).join("")}
+              ${inlineUnlocks.map((u) => `<span class="unlock-chip" data-jump-topic="${esc(u)}">🔗 [${esc(scenario.topics[u]?.label || u)}]</span>`).join("")}
+              <select class="wb-select" style="font-size:12px!important;padding:3px 6px;" data-node-add-unlock="${esc(nid)}">
+                <option value="">+ Unlock topic...</option>
+                <option value="__NEW__">★ New keyword...</option>
+                ${topicOpts}
+              </select>
+            </div>
+            <div class="g-choices">${choicesHtml}</div>
+          </div>
+          <div class="g-node-footer">
+            <button class="btn-chip sm" data-add-choice="${esc(nid)}">+ Choice</button>
+          </div>
+        </div>`;
+    }).join("");
+
+    return `<div class="mobile-flow-list">${cards}</div>`;
+  }
+
   render() {
     const scenario = this.ctx.getScenario();
-    if (!this.npcId || !scenario.npcs[this.npcId]) {
-      this.npcId = Object.keys(scenario.npcs)[0];
-    }
+    if (!this.npcId || !scenario.npcs[this.npcId]) this.npcId = Object.keys(scenario.npcs)[0];
     const npc = this.getCurrentNpc();
     const exKeys = Object.keys(npc?.exchanges || {});
-    if (!this.exchangeId || !npc.exchanges[this.exchangeId]) {
-      this.exchangeId = exKeys[0] || null;
-    }
+    if (!this.exchangeId || !npc.exchanges[this.exchangeId]) this.exchangeId = exKeys[0] || null;
     this.ensurePositions();
     const ex = this.getCurrentExchange();
     const moods = ["neutral", "guarded", "pissed", "amused", "tired", "warm"];
@@ -943,18 +1088,21 @@ export class GraphView {
       .map(([id, m]) => `<option value="${esc(id)}">${esc(m.label)}</option>`)
       .join("");
 
-    let nodesHtml = "";
-    if (ex) {
-      for (const [nid, node] of Object.entries(ex)) {
-        const pos = node._pos || { x: 60, y: 80 };
-        const mood = node.mood || "neutral";
-        const thumb = npc.portraits?.[mood] || npc.portraits?.neutral || "";
-        const isSel = this.selected?.nodeId === nid;
-        const explicitUnlocks = getUnlockedTopicsFromEffects(node.effects);
-        const inlineUnlocks = collectInlineTopics(node.text || "").filter((u) => !explicitUnlocks.includes(u));
+    let bodyContent = "";
+    if (this.viewStyle === "CARDS") {
+      bodyContent = this._renderCardsMode(scenario, npc, ex, moods, topicOpts);
+    } else {
+      let nodesHtml = "";
+      if (ex) {
+        for (const [nid, node] of Object.entries(ex)) {
+          const pos = node._pos || { x: 40, y: 60 };
+          const mood = node.mood || "neutral";
+          const thumb = npc.portraits?.[mood] || npc.portraits?.neutral || "";
+          const isSel = this.selected?.nodeId === nid;
+          const explicitUnlocks = getUnlockedTopicsFromEffects(node.effects);
+          const inlineUnlocks = collectInlineTopics(node.text || "").filter((u) => !explicitUnlocks.includes(u));
 
-        const choicesHtml = (node.choices || [])
-          .map((ch, idx) => {
+          const choicesHtml = (node.choices || []).map((ch, idx) => {
             const isChSel = this.selected?.type === "choice" && this.selected.nodeId === nid && this.selected.choiceIdx === idx;
             const chUnlocks = getUnlockedTopicsFromEffects(ch.effects);
             const destCls = ch.next === "HUB" ? "hub" : ch.next === "END" ? "end" : "";
@@ -972,83 +1120,90 @@ export class GraphView {
                   ${ch.effects?.burnTopic ? `<span class="mini-tag danger">burn</span>` : ""}
                   ${ch.effects?.severNpc ? `<span class="mini-tag danger">SEVER</span>` : ""}
                   ${chUnlocks.map((u) => `<span class="mini-tag unlock">🔑+${esc(scenario.topics[u]?.label || u)}</span>`).join("")}
-                  <button class="btn-chip sm" style="margin-left:auto;padding:1px 5px;" data-node="${esc(nid)}" data-insp-choice="${idx}" title="Edit conditions, effects & keyword unlocks">⚙</button>
-                  <button class="btn-chip sm" style="padding:1px 5px;" data-node="${esc(nid)}" data-cidx="${idx}" data-spawn-next="1" title="Spawn & wire a new response node">+Node</button>
+                  <button class="btn-chip sm" style="margin-left:auto;padding:2px 6px;" data-node="${esc(nid)}" data-insp-choice="${idx}">⚙</button>
+                  <button class="btn-chip sm" style="padding:2px 6px;" data-node="${esc(nid)}" data-cidx="${idx}" data-spawn-next="1">+Node</button>
                 </div>
                 <div class="g-port-out ${portCls}" data-port-out="1" data-node="${esc(nid)}" data-cidx="${idx}" title="Drag onto another node to connect"></div>
               </div>`;
-          })
-          .join("");
+          }).join("");
 
-        nodesHtml += `
-          <div class="g-node ${nid === "start" ? "is-start" : ""} ${isSel ? "selected" : ""}" data-gnode="${esc(nid)}" style="left:${pos.x}px;top:${pos.y}px;">
-            <div class="g-port-in" data-port-in="${esc(nid)}" title="Drop wire here to connect to '${esc(nid)}'"></div>
-            <div class="g-node-head" data-node-head="${esc(nid)}">
-              <img class="g-node-thumb" src="${esc(thumb)}" alt="" />
-              <span class="g-node-id">${esc(nid)}</span>
-              ${nid === "start" ? `<span class="g-start-pill">START</span>` : ""}
-              <select class="wb-select" style="font-size:10.5px;padding:2px 4px;" data-node-mood="${esc(nid)}">
-                ${moods.map((m) => `<option value="${m}" ${mood === m ? "selected" : ""}>${m}</option>`).join("")}
-              </select>
-            </div>
-            <div class="g-node-body">
-              <textarea class="g-node-text" data-node-text="${esc(nid)}" placeholder="NPC dialogue line...">${esc(node.text || "")}</textarea>
-              <div class="g-unlock-bar">
-                ${explicitUnlocks.map((u) => `<span class="unlock-chip" data-jump-topic="${esc(u)}" title="Unlocked on beat — click to view in Matrix">🔑 +${esc(scenario.topics[u]?.label || u)} <span class="x-del" data-node="${esc(nid)}" data-rm-node-unlock="${esc(u)}">×</span></span>`).join("")}
-                ${inlineUnlocks.map((u) => `<span class="unlock-chip" data-jump-topic="${esc(u)}" title="Unlocked inline in text — click to view in Matrix">🔗 [${esc(scenario.topics[u]?.label || u)}]</span>`).join("")}
-                <select class="wb-select" style="font-size:10px;padding:2px 5px;max-width:140px;" data-node-add-unlock="${esc(nid)}">
-                  <option value="">+ Unlock topic...</option>
-                  <option value="__NEW__">★ New keyword...</option>
-                  ${topicOpts}
+          nodesHtml += `
+            <div class="g-node ${nid === "start" ? "is-start" : ""} ${isSel ? "selected" : ""}" data-gnode="${esc(nid)}" style="left:${pos.x}px;top:${pos.y}px;">
+              <div class="g-port-in" data-port-in="${esc(nid)}"></div>
+              <div class="g-node-head" data-node-head="${esc(nid)}">
+                <img class="g-node-thumb" src="${esc(thumb)}" alt="" />
+                <span class="g-node-id">${esc(nid)}</span>
+                ${nid === "start" ? `<span class="g-start-pill">START</span>` : ""}
+                <select class="wb-select" style="font-size:11px!important;padding:2px 4px;" data-node-mood="${esc(nid)}">
+                  ${moods.map((m) => `<option value="${m}" ${mood === m ? "selected" : ""}>${m}</option>`).join("")}
                 </select>
+                <button class="btn-chip sm" style="padding:2px 5px;" data-insp-node="${esc(nid)}" title="Edit node effects & unlocks">⚙</button>
               </div>
-              <div class="g-choices">${choicesHtml}</div>
-            </div>
-            <div class="g-node-footer">
-              <button class="btn-chip sm" data-add-choice="${esc(nid)}">+ Choice</button>
-              <span style="font-family:var(--font-mono);font-size:10px;color:var(--text-muted);">Drag header to move · Drag ● to wire</span>
-            </div>
-          </div>`;
+              <div class="g-node-body">
+                <textarea class="g-node-text" data-node-text="${esc(nid)}" placeholder="NPC dialogue line...">${esc(node.text || "")}</textarea>
+                <div class="g-unlock-bar">
+                  ${explicitUnlocks.map((u) => `<span class="unlock-chip" data-jump-topic="${esc(u)}">🔑 +${esc(scenario.topics[u]?.label || u)} <span class="x-del" data-node="${esc(nid)}" data-rm-node-unlock="${esc(u)}">×</span></span>`).join("")}
+                  ${inlineUnlocks.map((u) => `<span class="unlock-chip" data-jump-topic="${esc(u)}">🔗 [${esc(scenario.topics[u]?.label || u)}]</span>`).join("")}
+                  <select class="wb-select" style="font-size:11px!important;padding:2px 5px;max-width:140px;" data-node-add-unlock="${esc(nid)}">
+                    <option value="">+ Unlock topic...</option>
+                    <option value="__NEW__">★ New keyword...</option>
+                    ${topicOpts}
+                  </select>
+                </div>
+                <div class="g-choices">${choicesHtml}</div>
+              </div>
+              <div class="g-node-footer">
+                <button class="btn-chip sm" data-add-choice="${esc(nid)}">+ Choice</button>
+                <span style="font-family:var(--font-mono);font-size:10px;color:var(--text-muted);">Drag header · Drag ● to wire</span>
+              </div>
+            </div>`;
+        }
       }
+
+      bodyContent = `
+        <div class="graph-viewport" id="graphViewport">
+          <div class="graph-world" id="graphWorld">
+            <svg class="graph-svg" id="graphSvg"></svg>
+            ${nodesHtml}
+          </div>
+          <div class="graph-help-pill">Drag space to pan · Wheel/Pinch to zoom · Drag headers · Drag orange ● dot onto any node</div>
+        </div>`;
     }
 
+    const showInsp = this._shouldShowInspector();
     this.container.innerHTML = `
-      <div class="wb-shell with-inspector">
+      <div class="wb-shell ${!this.isCompactScreen() ? "with-inspector" : ""}">
         <div class="graph-pane">
           <div class="wb-toolbar">
-            <label>NPC
-              <select class="wb-select" data-g-npc-sel="1">
-                ${Object.values(scenario.npcs).map((n) => `<option value="${esc(n.id)}" ${n.id === this.npcId ? "selected" : ""}>${esc(n.name)}</option>`).join("")}
-              </select>
-            </label>
-            <label>Exchange
-              <select class="wb-select" data-g-ex-sel="1">
-                ${exKeys.map((k) => `<option value="${esc(k)}" ${k === this.exchangeId ? "selected" : ""}>${esc(k)}</option>`).join("")}
-              </select>
-            </label>
-            <button class="btn-chip sm" data-g-new-ex="1">+ Exchange</button>
-            <button class="btn-chip primary sm" data-g-add-node="1">+ Add Node</button>
-            <div style="flex:1"></div>
-            <button class="btn-chip sm" data-g-autolayout="1">⚡ Auto Layout</button>
-            <button class="btn-chip sm" data-g-zoom-out="1">−</button>
-            <span id="zoomLabel" style="font-family:var(--font-mono);font-size:11px;color:var(--text-dim);">${Math.round(this.zoom * 100)}%</span>
-            <button class="btn-chip sm" data-g-zoom-in="1">+</button>
-            <button class="btn-chip sm" data-g-fit="1">⊡ Fit</button>
-            <button class="btn-chip teal sm" data-g-play="1">▶ Playtest</button>
-          </div>
-
-          <div class="graph-viewport" id="graphViewport">
-            <div class="graph-world" id="graphWorld">
-              <svg class="graph-svg" id="graphSvg"></svg>
-              ${nodesHtml}
+            <select class="wb-select" style="font-size:13px!important;" data-g-npc-sel="1">
+              ${Object.values(scenario.npcs).map((n) => `<option value="${esc(n.id)}" ${n.id === this.npcId ? "selected" : ""}>${esc(n.name)}</option>`).join("")}
+            </select>
+            <select class="wb-select" style="font-size:13px!important;" data-g-ex-sel="1">
+              ${exKeys.map((k) => `<option value="${esc(k)}" ${k === this.exchangeId ? "selected" : ""}>${esc(k)}</option>`).join("")}
+            </select>
+            <button class="btn-chip sm" data-g-new-ex="1">+ Ex</button>
+            <button class="btn-chip primary sm" data-g-add-node="1">+ Node</button>
+            <div style="display:flex;gap:3px;">
+              <button class="btn-chip sm ${this.viewStyle === "CANVAS" ? "active" : ""}" data-g-style="CANVAS">Canvas</button>
+              <button class="btn-chip sm ${this.viewStyle === "CARDS" ? "active" : ""}" data-g-style="CARDS">Cards</button>
             </div>
-            <div class="graph-help-pill">Drag empty space to pan · Wheel to zoom · Drag node headers · Drag orange ● dot onto any node to connect</div>
+            ${this.viewStyle === "CANVAS" ? `
+              <button class="btn-chip sm" data-g-autolayout="1">⚡ Layout</button>
+              <button class="btn-chip sm" data-g-zoom-out="1">−</button>
+              <span id="zoomLabel" style="font-family:var(--font-mono);font-size:11px;color:var(--text-dim);">${Math.round(this.zoom * 100)}%</span>
+              <button class="btn-chip sm" data-g-zoom-in="1">+</button>
+              <button class="btn-chip sm" data-g-fit="1">⊡</button>
+            ` : ""}
+            <button class="btn-chip teal sm" style="margin-left:auto;" data-g-play="1">▶ Play</button>
           </div>
+          ${bodyContent}
         </div>
-        ${this._renderInspectorHtml()}
+        ${showInsp || !this.isCompactScreen() ? this._renderInspectorHtml() : ""}
       </div>`;
 
-    this._applyTransform();
-    requestAnimationFrame(() => this._drawWires());
+    if (this.viewStyle === "CANVAS") {
+      this._applyTransform();
+      requestAnimationFrame(() => this._drawWires());
+    }
   }
 }

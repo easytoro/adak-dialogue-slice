@@ -3,29 +3,30 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>ADAK // Dialogue Workbench & Playtester</title>
+  <title>ADAK // Dialogue Studio & Playtester</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
       <div class="brand-title">ADAK // DIALOGUE STUDIO</div>
-      <div class="brand-sub">Matrix × Draggable Node Graph × Live Playtester</div>
+      <div class="brand-sub">Matrix × Draggable Node Graph × Google Drive Sync</div>
     </div>
 
     <div class="studio-tabs" role="tablist">
-      <button class="studio-tab active" data-studio-tab="GRAPH">Node Graph</button>
-      <button class="studio-tab" data-studio-tab="MATRIX">Topic Matrix</button>
-      <button class="studio-tab" data-studio-tab="PLAYTEST">▶ Playtest</button>
+      <button class="studio-tab active" data-studio-tab="GRAPH">Graph</button>
+      <button class="studio-tab" data-studio-tab="MATRIX">Matrix</button>
+      <button class="studio-tab" data-studio-tab="PLAYTEST">▶ Play</button>
       <button class="studio-tab" data-studio-tab="AUDIT">
-        Audit / JSON <span id="auditBadge" class="badge-count">0</span>
+        Cloud/Audit <span id="auditBadge" class="badge-count">0</span>
       </button>
     </div>
 
     <div class="topbar-actions">
+      <button id="btnCloudSync" class="cloud-pill" title="Google Cloud / Drive Auto-Save">☁ Drive</button>
       <span id="saveStatus" class="save-dot">Saved</span>
       <button id="btnToggleSim" class="btn-chip hidden" title="Inspect live disposition, faction rep, flags & rule traces">SIM</button>
-      <button id="btnResetPlay" class="btn-chip hidden" title="Reset playtest playthrough">RESET PLAY</button>
+      <button id="btnResetPlay" class="btn-chip hidden" title="Reset playtest playthrough">RESET</button>
     </div>
   </header>
 
@@ -48,8 +49,11 @@
     </section>
   </section>
 
-  <!-- TAB 4: AUDIT & ENGINE EXPORT -->
+  <!-- TAB 4: AUDIT & CLOUD / ENGINE EXPORT -->
   <section id="viewAudit" class="hidden"></section>
+
+  <!-- GOOGLE DRIVE SYNC MODAL -->
+  <div id="cloudModal" class="modal-backdrop hidden"></div>
 
   <input id="fileImportJson" type="file" accept=".json,application/json" class="hidden" />
   <script type="module" src="app.js"></script>

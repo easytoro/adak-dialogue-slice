@@ -27,6 +27,7 @@ export class MatrixView {
     this.selected = null; // { npcId, topicKey }
     this.filterText = "";
     this.onlyUnwritten = false;
+    this.mobileNpcId = null; // On < 768px, focus one NPC at a time for zero side-scroll!
     this._bindEvents();
   }
 
@@ -47,6 +48,13 @@ export class MatrixView {
       const cell = e.target.closest("[data-mcell]");
       if (cell) {
         this.selected = { npcId: cell.dataset.npc, topicKey: cell.dataset.topic };
+        this.render();
+        return;
+      }
+
+      const mNpcPick = e.target.closest("[data-matrix-npc-pick]");
+      if (mNpcPick) {
+        this.mobileNpcId = mNpcPick.dataset.matrixNpcPick;
         this.render();
         return;
       }
@@ -645,28 +653,83 @@ export class MatrixView {
     }
 
     const hasInsp = Boolean(this.selected);
+    const isMobile = window.innerWidth < 768;
+
+    let mainMatrixBody = "";
+    if (isMobile) {
+      if (!this.mobileNpcId || !scenario.npcs[this.mobileNpcId]) {
+        this.mobileNpcId = npcs[0]?.id || null;
+      }
+      const activeNpc = scenario.npcs[this.mobileNpcId];
+      const npcPills = npcs
+        .map((n) => {
+          const cov = audit.npcCoverage[n.id] || { written: 0, total: 1 };
+          return `<button class="nav-pill ${n.id === this.mobileNpcId ? "active" : ""}" data-matrix-npc-pick="${esc(n.id)}">
+            <span>${esc(n.name)} (${cov.written}/${cov.total})</span>
+          </button>`;
+        })
+        .join("");
+
+      const allKeys = [
+        ...((!ft || "greeting".includes(ft)) ? [{ key: "GREETING", title: "GREETING (Entry)", sub: "Evaluated on talk start" }] : []),
+        ...askableTopics
+          .filter(([tid]) => !this.onlyUnwritten || this._rulesForCell(activeNpc, tid).length === 0)
+          .map(([tid, m]) => ({ key: tid, title: m.label, sub: `[${tid}] · ${m.category || "Leads"}` })),
+        ...items.map(([id, it]) => ({ key: `ITEM:${id}`, title: `Show: ${it.name}`, sub: `ITEM:${id}` })),
+      ];
+
+      const listRows = allKeys.map((row) => {
+        const rules = this._rulesForCell(activeNpc, row.key);
+        const isSel = this.selected && this.selected.npcId === activeNpc.id && this.selected.topicKey === row.key;
+        let previewHtml = `<div class="cell-empty">+ Unwritten (Tap to write custom reply)</div>`;
+        if (rules.length > 0) {
+          previewHtml = rules.map(({ rule }) => {
+            const danger = this._isDangerous(activeNpc, rule);
+            const cls = danger ? "danger" : rule.goto ? "exchange" : "onebeat";
+            const badge = rule.goto ? `EXCHANGE (${Object.keys(activeNpc.exchanges?.[rule.goto] || {}).length} beats)` : `1-BEAT · ${rule.mood || "neutral"}`;
+            const txt = rule.goto ? (activeNpc.exchanges?.[rule.goto]?.start?.text || rule.goto) : (rule.text || "");
+            return `<div class="cell-pill ${cls}"><div class="cell-pill-top"><span>${badge}</span><span>p${rule.priority || 0}</span></div><div class="cell-pill-preview">${esc(txt)}</div></div>`;
+          }).join("");
+        }
+        return `
+          <div class="m-matrix-row ${isSel ? "selected" : ""}" data-mcell="1" data-npc="${esc(activeNpc.id)}" data-topic="${esc(row.key)}">
+            <div>
+              <div class="topic-row-title">${esc(row.title)}</div>
+              <div class="topic-row-id">${esc(row.sub)}</div>
+            </div>
+            ${previewHtml}
+          </div>`;
+      }).join("");
+
+      mainMatrixBody = `
+        <div class="npc-filter-strip">${npcPills}</div>
+        <div class="mobile-matrix-list">${listRows}</div>`;
+    } else {
+      mainMatrixBody = `
+        <div class="matrix-scroll">
+          <table class="matrix-table">
+            <thead>
+              <tr>
+                <th>Keyword / Trigger</th>
+                ${npcCols}
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>`;
+    }
+
     this.container.innerHTML = `
       <div class="wb-shell ${hasInsp ? "with-inspector" : ""}">
         <div class="matrix-pane">
           <div class="wb-toolbar">
-            <input class="wb-input" style="min-width:190px;" placeholder="Filter keywords / items..." value="${esc(this.filterText)}" data-matrix-filter="1" />
-            <label><input type="checkbox" data-only-unwritten="1" ${this.onlyUnwritten ? "checked" : ""}/> Only rows with unwritten cells</label>
-            <div style="flex:1"></div>
-            <button class="btn-chip primary" data-add-topic="1">+ New Keyword</button>
-            <button class="btn-chip" data-add-item="1">+ New Item</button>
-            <button class="btn-chip" data-add-npc="1">+ New NPC</button>
+            <input class="wb-input" style="min-width:140px;flex:1;max-width:240px;" placeholder="Filter keywords..." value="${esc(this.filterText)}" data-matrix-filter="1" />
+            <label><input type="checkbox" data-only-unwritten="1" ${this.onlyUnwritten ? "checked" : ""}/> Unwritten</label>
+            <button class="btn-chip primary sm" data-add-topic="1">+ Keyword</button>
+            <button class="btn-chip sm" data-add-item="1">+ Item</button>
+            <button class="btn-chip sm" data-add-npc="1">+ NPC</button>
           </div>
-          <div class="matrix-scroll">
-            <table class="matrix-table">
-              <thead>
-                <tr>
-                  <th>Keyword / Trigger</th>
-                  ${npcCols}
-                </tr>
-              </thead>
-              <tbody>${rowsHtml}</tbody>
-            </table>
-          </div>
+          ${mainMatrixBody}
         </div>
         ${this._renderInspector(scenario)}
       </div>`;
